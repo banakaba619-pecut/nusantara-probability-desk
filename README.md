@@ -1,5 +1,9 @@
 # Nusantara Probability Desk
 
+[![make.fun](https://make.fun/badge/predicted-predictions-week-01.svg)](https://make.fun/c/predicted-predictions-week-01)
+[![reward](https://make.fun/badge/predicted-predictions-week-01/banakaba619-pecut/nusantara-probability-desk/reward.svg)](https://make.fun/c/predicted-predictions-week-01)
+[![rank](https://make.fun/badge/predicted-predictions-week-01/banakaba619-pecut/nusantara-probability-desk/rank.svg)](https://make.fun/c/predicted-predictions-week-01)
+
 Live prediction-market paper-trading bot for **predicted-predictions-week-01**
 on predicted.gg, scored by annualized MPPM (gamma = 10) over eight UTC daily
 splits (27 Dec 2026 06:47 WIB – 3 Jan 2027 06:47 WIB). The bot talks to
