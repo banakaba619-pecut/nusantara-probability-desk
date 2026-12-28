@@ -48,8 +48,11 @@ export function resolveApiBase(env = process.env) {
 export function makeApi(base, key, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
   const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const maxAttempts = opts.maxAttempts ?? 4;
-  const baseDelayMs = opts.baseDelayMs ?? 500;
+  // 8 attempts x 10s timeout + capped backoff spans a ~2.5 minute venue
+  // outage (observed 28 Dec: ~80s of timeouts, then healthy in <1s).
+  // A 6-hourly checkpoint can afford that; a lost checkpoint cannot.
+  const maxAttempts = opts.maxAttempts ?? 8;
+  const baseDelayMs = opts.baseDelayMs ?? 1000;
   return async function api(path, init = {}) {
     const method = String(init.method || 'GET').toUpperCase();
     const idempotentRead = method === 'GET' || method === 'HEAD';
@@ -79,7 +82,7 @@ export function makeApi(base, key, opts = {}) {
         // reads on network failure / timeout / 502 / 503 / 504.
         const transient = err.status === undefined || [502, 503, 504].includes(err.status);
         if (!idempotentRead || !transient || attempt >= maxAttempts) throw err;
-        const delay = baseDelayMs * 2 ** (attempt - 1);
+        const delay = Math.min(15000, baseDelayMs * 2 ** (attempt - 1));
         console.log(`WARN GET ${path} attempt ${attempt}/${maxAttempts} failed (${err.message.slice(0, 120)}); retrying in ${delay}ms`);
         await sleep(delay);
       }
