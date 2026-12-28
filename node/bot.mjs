@@ -45,24 +45,46 @@ export function resolveApiBase(env = process.env) {
   return base;
 }
 
-function makeApi(base, key) {
+export function makeApi(base, key, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
+  const sleep = opts.sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  const maxAttempts = opts.maxAttempts ?? 4;
+  const baseDelayMs = opts.baseDelayMs ?? 500;
   return async function api(path, init = {}) {
-    const res = await fetch(base + path, {
-      ...init,
-      signal: AbortSignal.timeout(10000),
-      headers: { accept: 'application/json', 'content-type': 'application/json',
-                 ...(key ? { authorization: `Bearer ${key}` } : {}), ...(init.headers || {}) },
-    });
-    const text = await res.text();
-    let doc = null;
-    try { doc = text ? JSON.parse(text) : null; } catch { /* handled below */ }
-    if (!res.ok) {
-      const err = new Error(`HTTP ${res.status} ${path}: ${text.slice(0, 300)}`);
-      err.status = res.status;
-      throw err;
+    const method = String(init.method || 'GET').toUpperCase();
+    const idempotentRead = method === 'GET' || method === 'HEAD';
+    let lastErr;
+    for (let attempt = 1; attempt <= (idempotentRead ? maxAttempts : 1); attempt++) {
+      try {
+        const res = await fetchImpl(base + path, {
+          ...init,
+          signal: AbortSignal.timeout(10000),
+          headers: { accept: 'application/json', 'content-type': 'application/json',
+                     ...(key ? { authorization: `Bearer ${key}` } : {}), ...(init.headers || {}) },
+        });
+        const text = await res.text();
+        let doc = null;
+        try { doc = text ? JSON.parse(text) : null; } catch { /* handled below */ }
+        if (!res.ok) {
+          const err = new Error(`HTTP ${res.status} ${path}: ${text.slice(0, 300)}`);
+          err.status = res.status;
+          throw err;
+        }
+        if (doc === null) throw new Error(`empty/invalid JSON from ${path}`);
+        return doc;
+      } catch (err) {
+        lastErr = err;
+        // 429 = stop this provider scope, never retry against a rate limit.
+        // Other 4xx are refusals, not transients. Retry only idempotent
+        // reads on network failure / timeout / 502 / 503 / 504.
+        const transient = err.status === undefined || [502, 503, 504].includes(err.status);
+        if (!idempotentRead || !transient || attempt >= maxAttempts) throw err;
+        const delay = baseDelayMs * 2 ** (attempt - 1);
+        console.log(`WARN GET ${path} attempt ${attempt}/${maxAttempts} failed (${err.message.slice(0, 120)}); retrying in ${delay}ms`);
+        await sleep(delay);
+      }
     }
-    if (doc === null) throw new Error(`empty/invalid JSON from ${path}`);
-    return doc;
+    throw lastErr;
   };
 }
 
@@ -152,12 +174,24 @@ async function main() {
   const account = await api('/v1/account');
   const equity = Number(account?.equity);
   if (!Number.isFinite(equity) || equity <= 0) throw new Error(`bad equity from /v1/account: ${account?.equity}`);
-  const [posDoc, allOrders, fills, instruments] = await Promise.all([
+  // Isolate required reads: each already retries transient GET failures
+  // inside makeApi; settle independently so one failure is named exactly
+  // instead of cancelling the rest unseen. Any required read still failing
+  // after retries aborts before planning — never plan blind.
+  const settled = await Promise.allSettled([
     api('/v1/positions'),
     paginate(api, '/v1/orders', { status: 'all' }),
     paginate(api, '/v1/fills'),
     listInstruments(api),
   ]);
+  const readNames = ['positions', 'orders', 'fills', 'instruments'];
+  const failedReads = settled
+    .map((r, i) => (r.status === 'rejected' ? `${readNames[i]}: ${r.reason?.message}` : null))
+    .filter(Boolean);
+  if (failedReads.length) {
+    throw new Error(`required state read failed after retries (${failedReads.join('; ')}); checkpoint skipped, no orders placed`);
+  }
+  const [posDoc, allOrders, fills, instruments] = settled.map((r) => r.value);
   const openOrders = allOrders.filter((o) => ['accepted', 'partially_filled'].includes(o.status));
   const windowFills = countWindowFills(fills);
   const openBuys = openOrders.filter((o) => o.side === 'buy' && o.asset_class === 'prediction').length;
